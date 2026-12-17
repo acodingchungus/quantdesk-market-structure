@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from market_structure_lab.core import Config, evaluate_symbol
+from market_structure_lab.actions_v084 import Action
 from market_structure_lab.cross_signals_v082 import CrossSignalResearch
 from market_structure_lab.data_quality_v083 import audit_symbol, audit_universe, load_manifest, _xnys
 from market_structure_lab.research_pipeline_v083 import create_study, export_study, initial_manifest, synthetic_demo
@@ -72,6 +73,10 @@ class DataAuditTests(unittest.TestCase):
             self.assertFalse(audit['ready'])
             self.assertEqual(set(audit['failed_symbols']),set(('SPY','QQQ','NVDA','SMH','XLK','IWM')))
             with self.assertRaises(FileExistsError):initial_manifest(base/'data',base/'manifest.json')
+            with (base/'data'/'SPY.csv').open('ab') as s:
+                s.write(b'\n')
+            with self.assertRaisesRegex(ValueError,'changed CSV digest'):
+                load_manifest(manifest)
             j=json.loads(manifest.read_text());j['symbols']['SPY']['path']='../../outside.csv'
             manifest.write_text(json.dumps(j))
             with self.assertRaises(ValueError):load_manifest(manifest)
@@ -155,7 +160,7 @@ class CashBackedReplayTests(unittest.TestCase):
         self.assertEqual(out['completed_trades'],1)
         self.assertEqual(out['skipped'][0]['reason'],'position_limit_or_overlap')
 
-    def test_insufficient_cash_and_no_unclosed_outcome_fills(self):
+    def test_insufficient_cash_is_distinct_from_open_and_pending(self):
         d=[self.decision('2026-09-01')]
         no=simulate_portfolio(self.daily,d,costs=CostAssumptions(min_order_notional=50))
         self.assertEqual(no['completed_trades'],0)
@@ -163,7 +168,96 @@ class CashBackedReplayTests(unittest.TestCase):
         last=self.days[-2].strftime('%Y-%m-%d')
         missing=simulate_portfolio(self.daily,[self.decision(last)])
         self.assertEqual(missing['completed_trades'],0)
-        self.assertIn('outcome_not_yet_completed',missing['skipped'][0]['reason'])
+        self.assertEqual(missing['skipped'],[])
+        self.assertEqual(missing['unclosed_positions'],1)
+        self.assertEqual(len(missing['fills']),1)
+        pending=simulate_portfolio(self.daily,[self.decision(str(self.days[-1].date()))])
+        self.assertEqual(len(pending['pending_entries']),1)
+        self.assertEqual(pending['fills'],[])
+        self.assertEqual(pending['ending_equity'],100)
+        self.assertEqual(pending['skipped'],[])
+
+    def test_f03_holdings_and_marks_do_not_depend_on_future_exit(self):
+        self.policy=StrategyPolicy(allocation_fraction=.20)
+        self.daily['SPY'].loc[1:3,'close']=[104,104,106]
+        self.daily['SPY'].loc[1:3,'high']=107
+        d=self.decision('2026-09-01')
+        def replay(n):
+            return simulate_portfolio({s:f.iloc[:n] for s,f in self.daily.items()},[d],
+                                      policy=self.policy,costs=CostAssumptions(0,0,0),initial_cash=1000)
+        short,full=replay(2),replay(4)
+        self.assertEqual(short['equity'][-1]['cash'],800)
+        self.assertEqual(short['ending_equity'],1008)
+        self.assertEqual(short['open_positions']['SPY']['qty'],2)
+        self.assertEqual(short['open_positions']['SPY']['due'],'2026-09-04')
+        self.assertEqual(short['trades'],[])
+        self.assertEqual(full['trades'][0]['net_pnl'],12)
+        for n in range(1,5):
+            part=replay(n)
+            self.assertEqual(part['equity'],full['equity'][:n])
+            self.assertEqual(part['fills'],[f for f in full['fills'] if f['session']<=str(self.days[n-1].date())])
+
+    def test_f07_idle_is_zero_but_common_gaps_or_missing_marks_block(self):
+        self.assertTrue(all(x['equity']==100 for x in simulate_portfolio(self.daily,[])['equity']))
+        d=[self.decision('2026-09-01')]
+        for i in (1,2,3):
+            with self.assertRaisesRegex(ValueError,'exchange session'):
+                simulate_portfolio({s:f.drop(index=i) for s,f in self.daily.items()},d)
+        self.daily['SPY'].loc[1,'close']=np.nan
+        with self.assertRaisesRegex(ValueError,'mark'):
+            simulate_portfolio(self.daily,d)
+
+    def test_tie_break_stable_and_conflicting_intents_rejected(self):
+        self.policy=StrategyPolicy(max_positions=1)
+        d=[self.decision('2026-09-01',s) for s in self.daily]
+        a=simulate_portfolio(self.daily,d,policy=self.policy)
+        self.assertEqual(a,simulate_portfolio(self.daily,d[::-1],policy=self.policy))
+        self.assertEqual(a['trades'][0]['symbol'],'QQQ')
+        other=dict(d[0],evidence_sha256='a'*64)
+        other['decision_id']=_hash({k:v for k,v in other.items() if k!='decision_id'})
+        with self.assertRaisesRegex(ValueError,'Conflicting'):
+            simulate_portfolio(self.daily,d+[other],policy=self.policy)
+
+    def test_f05_dividend_receivable_survives_exit_and_is_paid_once(self):
+        self.policy=StrategyPolicy(allocation_fraction=.20)
+        self.daily['SPY'].loc[2:,['open','close']]=99
+        event=Action('div1','SPY','2026-09-03','dividend',1,
+                     '2026-08-15T11:00Z','2026-08-16T11:00Z','2026-09-08')
+        args=dict(policy=self.policy,initial_cash=1000,costs=CostAssumptions(0,0,0),actions=(event,))
+        d=[self.decision('2026-09-01')]
+        full=simulate_portfolio(self.daily,d,**args)
+        held,exited,paid=full['equity'][2:5]
+        self.assertEqual((held['market_value'],held['receivables'],held['cash']),(198,2,800))
+        self.assertEqual((exited['cash'],exited['receivables']),(998,2))
+        self.assertEqual((paid['cash'],paid['receivables']),(1000,0))
+        self.assertEqual(full['trades'][0]['net_pnl'],0)
+        self.assertTrue(all(r['equity']==1000 for r in full['equity']))
+        prefix=simulate_portfolio({s:f.iloc[:4] for s,f in self.daily.items()},d,**args)
+        self.assertEqual(prefix['equity'],full['equity'][:4])
+        self.assertEqual(prefix['outstanding_receivables']['div1']['amount'],2)
+        with self.assertRaisesRegex(ValueError,'raw prices'):
+            simulate_portfolio(self.daily,d,price_basis='adjusted',**args)
+        with self.assertRaisesRegex(ValueError,'Duplicate'):
+            simulate_portfolio(self.daily,d,**dict(args,actions=(event,event)))
+
+    def test_f06_split_before_open_preserves_wealth(self):
+        self.daily['SPY'].loc[2:,['open','high','low','close']]=[50,51,49,50]
+        event=Action('split1','SPY','2026-09-03','split',2,
+                     '2026-08-15T11:00Z','2026-08-16T11:00Z')
+        full=simulate_portfolio(self.daily,[self.decision('2026-09-01')],initial_cash=1000,
+                                costs=CostAssumptions(0,0,0),actions=(event,))
+        self.assertEqual([r['SPY_shares'] for r in full['equity'][:4]],[0,1,2,0])
+        self.assertTrue(all(r['equity']==1000 for r in full['equity']))
+        self.assertEqual(full['trades'][0]['net_pnl'],0)
+
+    def test_f08_exit_on_holdout_date_is_not_a_training_label(self):
+        d=[self.decision('2026-09-01')]
+        train=simulate_portfolio({s:f.iloc[:3] for s,f in self.daily.items()},d)
+        whole=simulate_portfolio(self.daily,d)
+        self.assertEqual(train['completed_trades'],0)
+        self.assertEqual(train['unclosed_positions'],1)
+        self.assertEqual(whole['trades'][0]['exit_date'],'2026-09-04')
+        self.assertEqual(train['equity'],whole['equity'][:3])
 
     def test_rejects_duplicate_forged_or_future_order_decisions(self):
         d=self.decision('2026-09-01')
@@ -203,6 +297,13 @@ class ReproducibleReleaseTests(unittest.TestCase):
         other={k:v.copy(deep=True) for k,v in self.daily.items()}
         other['NVDA']=other['NVDA'].drop(index=4).reset_index(drop=True)
         with self.assertRaises(ValueError):create_study(self.records,other,min_sessions=250)
+
+    def test_shorter_peer_rejected_even_if_overlap_clears_minimum(self):
+        other=dict(self.daily,SMH=self.daily['SMH'].iloc[1:])
+        audit=audit_universe(self.records,other)
+        self.assertEqual(audit['shared_completed_sessions'],259)
+        self.assertFalse(audit['ready'])
+        self.assertIn('unequal_session_dates',audit['symbols']['SMH']['errors'])
 
 
 if __name__=='__main__':unittest.main()

@@ -59,32 +59,28 @@ def _overview(sim):
             'completed_trades':len(trades),'unclosed_positions':sim['unclosed_positions'],
             'win_rate_pct':round(100*sum(t['net_pnl']>0 for t in trades)/len(trades),8) if trades else None,
             'mean_trade_net_return_pct':round(100*sum(t['net_pnl']/t['cost_total'] for t in trades)/len(trades),8) if trades else None,
-            'trade_return_ci95_pct':ci,'skipped':len(sim['skipped'])}
+            'trade_return_ci95_pct':ci,'skipped':len(sim['skipped']),
+            'pending_entries':len(sim['pending_entries'])}
 
 
 def _folds(decisions, daily, policy, costs, cash):
     sessions=[x.strftime('%Y-%m-%d') for x in pd.DatetimeIndex(daily['SPY']['date'])]
-    usable=sessions[180:]
+    usable=sessions[Config().lookback:]
     left=int(len(usable)*.6);mid=int(len(usable)*.8)
     edges=[('development',usable[:left]),('validation_previously_examined',usable[left:mid]),('retrospective_previously_examined',usable[mid:])]
     output={}
     for name,dates in edges:
         if len(dates)<4:continue
         begin,end=dates[0],dates[-1]
-        # Use full target history to map decision chronology, but only execute
-        # entries/exits within the chosen fold; never move a trade across it.
+        # Independent flat starts. Mark open trades through the last session.
+        # Only realized exits inside the fold are eligible outcome labels.
         included=[d for d in decisions if begin<=d['asof_completed_session']<=end and
                   d['action'] in ('BUY_CANDIDATE','NO_TRADE')]
         period={s:df[(df.date>=pd.Timestamp(begin))&(df.date<=pd.Timestamp(end))].copy()
                 for s,df in daily.items() if s in policy.permitted_symbols}
-        retained=[]
-        # A first-fold signal may have been generated before the fold starts;
-        # it is explicitly excluded from fold execution, even if entry occurs in fold.
-        for d in included:
-            if d['asof_completed_session']<begin:continue
-            retained.append(d)
-        sim=simulate_portfolio(period,retained,policy=policy,costs=costs,initial_cash=cash)
+        sim=simulate_portfolio(period,included,policy=policy,costs=costs,initial_cash=cash)
         output[name]={'start':begin,'end':end,'sessions':len(dates),**_overview(sim),
+                      'portfolio_start':'independent_flat','labels':'exited_by_fold_end_only',
                       'no_claim_of_untouched_holdout':True}
     return output
 
@@ -115,8 +111,8 @@ def create_study(records,daily,*,initial_cash=100.0,costs=CostAssumptions(),
     source_dir=Path(__file__).parent
     source_hashes={name:sha256((source_dir/name).read_bytes()).hexdigest()
                    for name in ('core.py','cross_signals_v082.py','data_quality_v083.py',
-                                'strategy_v083.py','research_pipeline_v083.py')}
-    manifest={'schema':'quantdesk.research_run.v1','release':'0.8.3','policy':asdict(policy),
+                                'strategy_v083.py','actions_v084.py','research_pipeline_v083.py')}
+    manifest={'schema':'quantdesk.research_run.v1','release':'0.8.4','policy':asdict(policy),
               'source_code_sha256':source_hashes,
               'kde_config':asdict(Config()),'cost_assumptions':asdict(costs),
               'initial_cash':initial_cash,
@@ -140,9 +136,10 @@ def export_study(study:dict,out:Path):
     _write(out/'report.json',_dump(study['manifest']))
     _write(out/'decisions.json',_dump(study['decisions']))
     for mode,res in study['results'].items():
-        _write(out/f'{mode}_summary.json',_dump({k:v for k,v in res.items() if k not in ('equity','trades')}))
+        _write(out/f'{mode}_summary.json',_dump({k:v for k,v in res.items() if k not in ('equity','trades','fills')}))
+        pd.DataFrame(res['fills'],columns=['session','side','symbol','decision_id','quantity','price','cash_change']).to_csv(out/f'{mode}_fills.csv',index=False)
         pd.DataFrame(res['equity']).to_csv(out/f'{mode}_equity.csv',index=False)
-        pd.DataFrame(res['trades'],columns=['decision_id','symbol','entry_date','exit_date','quantity','entry_fill','exit_fill','cost_total','proceeds_total','net_pnl']).to_csv(out/f'{mode}_trades.csv',index=False)
+        pd.DataFrame(res['trades'],columns=['decision_id','symbol','entry_date','exit_date','entry_quantity','quantity','entry_fill','exit_fill','cost_total','proceeds_total','dividends','net_pnl']).to_csv(out/f'{mode}_trades.csv',index=False)
     _write(out/'report.html',html_report(study['manifest']))
     return out
 
@@ -152,19 +149,19 @@ def html_report(manifest:dict):
     rows=[]
     for mode,rep in manifest['evaluation'].items():
         z=rep['overall']
-        rows.append(f'<tr><td>{escape(mode)}</td><td>{z["completed_trades"]}</td><td>{z["net_return_pct"]:+.3f}%</td><td>{z["max_drawdown_pct"]:.3f}%</td><td>{"Not available" if z["trade_return_ci95_pct"] is None else escape(str(z["trade_return_ci95_pct"]))}</td></tr>')
+        rows.append(f'<tr><td>{escape(mode)}</td><td>{z["completed_trades"]}</td><td>{z["unclosed_positions"]}</td><td>{z["pending_entries"]}</td><td>{z["net_return_pct"]:+.3f}%</td><td>{z["max_drawdown_pct"]:.3f}%</td><td>{"Not available" if z["trade_return_ci95_pct"] is None else escape(str(z["trade_return_ci95_pct"]))}</td></tr>')
     n=manifest['data_audit']['shared_completed_sessions']
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>QuantDesk v0.8.3 Research</title>'
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>QuantDesk v0.8.4 Research</title>'
         '<meta name="viewport" content="width=device-width,initial-scale=1"><style>'
         'body{background:#050706;color:#e5eae6;font:15px system-ui;margin:0;padding:3vw;max-width:1100px}'
         'h1{color:#30df70}small,p{color:#a9b3ad}section{border:1px solid #3b453e;background:#111713;padding:1.4rem;margin:1rem 0;border-radius:8px}'
         'table{width:100%;border-collapse:collapse}td,th{padding:.7rem;border-bottom:1px solid #3b453e;text-align:left}th{color:#b5dbb9}'
         '.warn{border-left:4px solid #eac14b;padding:.8rem;background:#292417}code{overflow-wrap:anywhere}</style></head><body>'
-        '<h1>QuantDesk v0.8.3 — Strategy Research</h1>'
+        '<h1>QuantDesk v0.8.4 - Strategy Research</h1>'
         '<p class="warn">RETROSPECTIVE, previously examined history. Hypothetical daily bars and estimated costs. NOT validated alpha; no orders.</p>'
         f'<section><h2>Run ID</h2><code>{escape(manifest["run_id"])}</code><p>Common verified sessions: {n} · No live data used</p></section>'
-        '<section><h2>Cash-backed strategy comparison</h2><table><thead><tr><th>Strategy</th><th>Trades</th><th>Net return</th><th>Max drawdown</th><th>Trade CI (95%)</th></tr></thead><tbody>'+
-        ''.join(rows)+'</tbody></table><small>Results reflect allocation limits. CI is exploratory month-block resampling, unavailable for insufficient events.</small></section>'
+        '<section><h2>Cash-backed strategy comparison</h2><table><thead><tr><th>Strategy</th><th>Closed</th><th>Open</th><th>Pending</th><th>Marked return</th><th>Max drawdown</th><th>Closed trade CI (95%)</th></tr></thead><tbody>'+
+        ''.join(rows)+'</tbody></table><small>Open positions count toward equity. Only closed trades enter each descriptive interval. Use the separate paired daily study for level comparisons.</small></section>'
         '<section><h2>Next decision</h2><p>Freeze the rules; collect future market sessions prospectively. Build v0.9 paper execution separately and keep broker credentials out of this report.</p></section></body></html>')
 
 
@@ -200,6 +197,7 @@ def initial_manifest(data_dir:Path,out:Path):
         found=next((p.resolve() for p in candidates if p.is_file()),None)
         if not found:raise FileNotFoundError(f'Missing required daily CSV for {sym}')
         files[sym]={'path':str(found.relative_to(base)) if found.is_relative_to(base) else str(found),
+                    'sha256':sha256(found.read_bytes()).hexdigest(),
                     'source':'UNVERIFIED_REVIEW_ME','price_basis':'unknown'}
     _write(out,_dump({'schema':1,'symbols':files}))
     return out
