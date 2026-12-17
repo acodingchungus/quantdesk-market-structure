@@ -19,11 +19,8 @@ from .core import REQUIRED
 
 @lru_cache(maxsize=1)
 def _xnys():
-    try:
-        import exchange_calendars
-    except ImportError as exc:
-        raise RuntimeError('v0.8.3 requires exchange-calendars: pip install -r requirements.txt') from exc
-    return exchange_calendars.get_calendar('XNYS')
+    from .session_dates_v084 import calendar
+    return calendar()
 
 
 def _days(frame: pd.DataFrame) -> pd.DatetimeIndex:
@@ -81,7 +78,7 @@ def audit_symbol(symbol: str, frame: pd.DataFrame, *, source: str,
         'rows':len(days),'expected_exchange_sessions':len(expected),
         'missing_sessions':[d.strftime('%Y-%m-%d') for d in missing],
         'off_calendar_sessions':[d.strftime('%Y-%m-%d') for d in extras],
-        'calendar':'XNYS', 'calendar_library':'exchange-calendars',
+        'calendar':'XNYS', 'calendar_library':type(cal).__module__,
         'ready_for_fill_simulation':not errors,'errors':errors,
         'note':'Calendar coverage and declared price basis are checked; trade-print corrections and actual fills are not certified.',
     }

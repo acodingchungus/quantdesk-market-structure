@@ -147,7 +147,7 @@ def _diagnosis(sample, scores, control):
 
 def _protocol(report):
     names = ("core", "strategy_v083", "actions_v084", "comparison_v084", "data_quality_v083",
-             "readiness_v084", "session_dates_v084")
+             "readiness_v084", "session_dates_v084", "calendar_v085", "archive_audit_v085", "sip_archive")
     return {"experiment": "E01", "schema": "quantdesk.paired_levels.v1",
             "reference_commit": "df3c8ee3314ede640d99c0643f73ee3f1b2e771e",
             "code_sha256": {n: sha256(Path(__file__).with_name(n + ".py").read_bytes()).hexdigest()

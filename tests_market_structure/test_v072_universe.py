@@ -68,7 +68,7 @@ class UniverseTests(unittest.TestCase):
             self.assertTrue(all(u.startswith('https://data.alpaca.markets/v2/stocks/')
                                 for u in mock.urls))
 
-    def test_null_bars_on_closed_session_does_not_break_batch_or_create_archive(self):
+    def test_holiday_skipped_and_null_bars_on_open_session_do_not_break_batch(self):
         """Alpaca may use null for no bars; record no RTH data without a fake file."""
         closed = date(2026, 9, 7)  # NYSE Labor Day holiday
         open_day = date(2026, 9, 8)
@@ -77,7 +77,7 @@ class UniverseTests(unittest.TestCase):
             def __init__(self): self.requests=[]
             def __call__(self, req, timeout=45):
                 self.requests.append(req.full_url)
-                if '2026-09-07' in req.full_url or '2026-09-07' in str(req.full_url):
+                if '2026-09-04' in req.full_url:
                     return Response({'bars':None,'next_page_token':None})
                 return Response({'bars':[{
                     't':'2026-09-08T13:30:00Z', 'o':100,'h':101,
@@ -87,11 +87,15 @@ class UniverseTests(unittest.TestCase):
             root=Path(tmp); feeder=HolidayFeed()
             client=AlpacaArchiveClient('dummy','dummy',opener=feeder,
                                        sleeper=lambda _:None,min_interval=0)
-            result=download_minutes(root,'sip',('SPY',),closed,open_day,
+            empty=date(2026,9,4)
+            result=download_minutes(root,'sip',('SPY',),empty,open_day,
                                     client=client,log=lambda _:None)
             self.assertEqual([x['action'] for x in result],
                              ['NO_RTH_DATA','DOWNLOADED'])
             self.assertFalse(dest_path(root,'sip','bars','SPY',closed).exists())
+            self.assertEqual(len(feeder.requests),2)
+            self.assertFalse(any('2026-09-07' in url for url in feeder.requests))
+            self.assertFalse(dest_path(root,'sip','bars','SPY',empty).exists())
             self.assertEqual(read_meta_verified(dest_path(root,'sip','bars','SPY',open_day))['rows'],1)
 
     def test_null_is_not_accepted_when_pagination_is_present(self):
@@ -108,7 +112,7 @@ class UniverseTests(unittest.TestCase):
                     download_day(client,Path(tmp),'sip','bars','SPY',DAY)
             self.assertFalse(dest_path(Path(tmp),'sip','bars','SPY',DAY).exists())
 
-    def test_inventory_checksums_and_weekday_caveat(self):
+    def test_inventory_checksums_and_exchange_session_counts(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t);mock=StubData()
             client=AlpacaArchiveClient('dummy','dummy',opener=mock,sleeper=lambda _:None,min_interval=0)
@@ -119,7 +123,8 @@ class UniverseTests(unittest.TestCase):
             self.assertEqual(nvda['absent_weekdays'],1)
             self.assertEqual(nvda['non_390_days'],1)
             self.assertEqual(qqq['verified_days'],0)
-            self.assertTrue(inv['sessions_are_weekday_candidates_only'])
+            self.assertFalse(inv['sessions_are_weekday_candidates_only'])
+            self.assertEqual(nvda['session_length_mismatches'],1)
             with dest_path(root,'sip','bars','NVDA',DAY).open('ab') as f:f.write(b'BROKEN')
             nvda=coverage_snapshot(root,'sip',('NVDA',),DAY,DAY)['symbols'][0]
             self.assertEqual(nvda['corrupt_days'],1)

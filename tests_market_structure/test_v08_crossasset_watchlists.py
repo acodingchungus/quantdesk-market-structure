@@ -52,7 +52,7 @@ class WatchlistCatalogTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             main(['plan','--symbols','NVDA','SMH',
                   '--start','2026-09-28','--end','2026-09-30'])
-        self.assertIn('3 weekday candidates × 2 symbols',out.getvalue())
+        self.assertIn('3 XNYS sessions × 2 symbols',out.getvalue())
         self.assertNotIn('SPY   ',out.getvalue())
         self.assertIn('NVDA  ',out.getvalue())
 
