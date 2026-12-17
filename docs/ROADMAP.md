@@ -2,20 +2,22 @@
 
 **Baseline** — [v0.8.3 merged in PR #12](https://github.com/acodingchungus/quantdesk-market-structure/pull/12). **Next release** — v0.8.4, real-data readiness and reproducible local testing. Later milestones are proposals.
 
-The next research question is whether cross-asset confirmation improves SPY/QQQ results after costs, and how many opportunities it removes. Keep both policies frozen while gathering evidence. A reliable run with a negative or inconclusive result still counts as a successful engineering release.
+The first research question is whether KDE adds value over ordinary price levels on identical SPY and QQQ dates. Measure cross-asset confirmation separately on synchronized six-symbol history. A reliable run with a negative or inconclusive result still counts as a successful engineering release.
 
 ## v0.8.4 — Make the real-data study repeatable
 
-The [local research preview](RESEARCH_V084.md) adds a six-symbol readiness report and a separate volatility forecast comparison. Keep forecast research disconnected from orders and strategy selection. The next independent strategy candidate is trend continuation, evaluated against the frozen KDE policies and a static mix before testing conditional switching.
+The [local research preview](RESEARCH_V084.md) includes E00 replay integrity checks, the E01 paired level comparison, a six-symbol readiness report and an independent volatility forecast comparison. Keep forecast research disconnected from orders and strategy selection. The next independent strategy candidate is trend continuation, evaluated against the frozen KDE policies and a static mix before testing conditional switching.
 
 1. **Establish the baseline.** Bring the local checkout up to merged main without discarding local work. Use a feature branch in the existing folder. Install the declared dependencies, run the full suite (162 tests reported for v0.8.3) and reproduce the synthetic demo, audit and study.
-2. **Explain failures before computing signals.** Show each symbol's provider, feed, price basis, date range, row count, gaps and file hash. Report the shared range and the first mismatched dates. Use the same calendar check for audit and study. Today the audit accepts sufficient overlap while the study requires identical date sequences.
+2. **Explain failures before scoring returns.** Show each symbol's provider, feed, price basis, date range, row count, gaps and file hash. Report the shared range and the first mismatched dates. Require identical date sequences in both the audit and the study.
 3. **Prepare a separate research dataset.** Preserve the original CSVs. Verify source records or fetch fresh raw daily bars for SPY, QQQ, NVDA, SMH, XLK and IWM over one explicit window of completed NYSE sessions. Target the full available common history with a minimum of 250 aligned sessions. Record source evidence and hashes in a local manifest. Reject unknown or adjusted prices, missing sessions and silent fills. Never shorten the window silently to get a pass.
 4. **Provide one local entry point.** Run the readiness check and, on success, the existing study with $100 simulated cash. Open the HTML report or show the specific blockers. Keep synthetic mode separate. Updates run in the same folder without release ZIPs. Keep credentials, manifests, market data, journals and reports out of Git.
 
 **Acceptance tests**
 
-- [ ] The check rejects short history, mismatched endpoints even with 250 shared dates, internal gaps, unknown source, adjusted prices and changed files. A failed check cannot launch a study or display a stale success.
+- [x] The check rejects short history, mismatched endpoints even with 250 shared dates, internal gaps, unknown source, adjusted prices and changed files. A failed check cannot launch a study or display a stale success.
+- [x] An observed entry stays in the ledger when the data ends before its exit. Check fixed-intent prefixes, future price mutations, holiday gaps, payment after sale, splits, revision cutoffs and fold boundaries.
+- [x] Run the paired daily comparison independently of peer coverage. Verify matched days, cost units, sample limits, exposure diagnostics, resampling and reproducibility on synthetic data.
 - [ ] Six verified series pass the default audit and the study on the same dates. Two independent runs with identical inputs and code produce the same run ID, decisions and equity ledgers in separate output folders.
 - [ ] The existing tests and new regressions pass. Local review covers both a blocked run and a successful report. If provider access is missing, record the blocker and leave real-data readiness open.
 

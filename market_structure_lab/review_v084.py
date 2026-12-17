@@ -4,13 +4,38 @@ from .volatility_v084 import run
 
 
 def render(report, folder):
+    levels = report.get("experiment") == "E01"
+    universe = "SPY and QQQ" if levels else "all six symbols"
+    study = "Daily level comparison" if levels else "Cross-market confirmation"
     labels = {
-        "missing_snapshot_manifest": "Create a new six-symbol snapshot with matching file hashes.",
+        "missing_snapshot_manifest": f"A snapshot with matching file hashes is required for {universe}.",
         "insufficient_overlap": "At least 250 shared dates are required.",
         "symbol_checks_failed": "Resolve the file issues in the table below.",
         "install_exchange_calendars_for_study": "Install exchange-calendars for study verification.",
         "update_local_checkout_to_v083": "Update this checkout to the merged v0.8.3 source.",
+        "invalid_action_ledger": "Check distribution dates, sources, duplicate events and target file hashes.",
+        "split_signal_rebase_required": "The level scanner requires a split-free window until prior levels can be rebased.",
     }
+    guidance = ""
+    if levels:
+        guidance = (f'<p>The warmup and cooldown allow at most {report["maximum_candidates_per_arm"]} '
+                    'candidates per strategy. Each needs 100 events on at least 30 distinct dates. '
+                    'A smaller sample stays inconclusive.</p>')
+    diagnostic = ""
+    if "diagnostic_error" in report:
+        diagnostic = f'<p>Replay check unavailable. {escape(report["diagnostic_error"])}</p>'
+    if "diagnostic" in report:
+        test = report["diagnostic"]
+        names = {"kde_long_only": "KDE", "prior_day": "Prior session", "trailing_20": "Trailing 20"}
+        sample = "".join(f'<tr><td>{names[arm]}</td><td>{x["events"]}</td><td>{x["distinct_dates"]}</td>'
+                         f'<td>{x["events_needed"]}</td></tr>' for arm, x in test["sample"].items())
+        diagnostic = f"""<section><h2>Replay consistency</h2>
+        <strong>{len(test["mismatches"])} mismatches across {test["cutoffs"]} cutoffs</strong>
+        <p>Using the same KDE signals, the check compares each truncated history to the full replay through
+        that date. It checks cash, shares, equity, fills, pending entries and closed trades.
+        The final replay had {test["closed"]} closed, {test["open"]} open and {test["pending"]} pending.</p>
+        <div><table><tr><th>Level source</th><th>Signals</th><th>Distinct dates</th><th>Signals short of 100</th></tr>
+        {sample}</table></div><p>These are diagnostic counts on unverified files. No returns are scored.</p></section>"""
     blockers = "".join(f"<li>{escape(labels[k])}</li>" for k in report["blockers"])
     status = "Inputs ready" if report["ready"] else "Study blocked"
     rows = []
@@ -49,22 +74,24 @@ def render(report, folder):
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>QuantDesk | Research review</title>
 <style>
-*{{box-sizing:border-box}}body{{background:#10151d;color:#dde6f0;font:16px/1.55 system-ui;margin:0}}
-main{{margin:auto;max-width:1100px;padding:4vw}}header{{letter-spacing:.16em;color:#79e1c4;font-weight:700}}
+*{{box-sizing:border-box}}body{{background:#080b09;color:#e5ebe6;font:16px/1.55 system-ui;margin:0}}
+main{{margin:auto;max-width:1100px;padding:4vw}}header{{letter-spacing:.16em;color:#4bd880;font-weight:700}}
 h1,h2{{line-height:1.2}}h1{{font-size:clamp(28px,4vw,46px);margin-bottom:8px}}
 p,li{{color:#b7c5d7;max-width:80ch}}strong{{color:#f5cc7b}}
 section{{border-top:1px solid #3e4857;margin-top:32px}}div{{overflow:auto}}
-table{{font-size:14px;background:#171f2b;width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}
+table{{font-size:14px;background:#101511;width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}
 td,th{{padding:12px;text-align:left;border-bottom:1px solid #324052}}td:first-child{{font-weight:700}}
 th{{color:#91a5be}}td:nth-child(3){{white-space:nowrap}}a{{color:#79e1c4}}
 </style><main><header>QUANTDESK &nbsp; / &nbsp; RESEARCH &nbsp; 0.8.4</header>
-<h1>{status}</h1><strong>{report['shared_dates']} shared dates &nbsp; / &nbsp; {report['minimum']} minimum</strong>
+<h1>{status}</h1><strong>{study} &nbsp; / &nbsp; {report['shared_dates']} shared dates &nbsp; / &nbsp; {report['minimum']} minimum</strong>
+{guidance}
 <p>{escape(report['calendar'])} &nbsp; · &nbsp; <a href="audit.json">Full audit</a></p>
 <ul>{blockers}</ul><div><table><thead><tr><th>Symbol</th><th>Rows</th><th>Coverage</th>
 <th>Source / feed / basis</th><th>Checks</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>
+{diagnostic}
 <section><h2>Does detecting change improve volatility forecasts?</h2>
 <p>This separate diagnostic compares daily close returns from each ETF after 60 warmup returns.
-It uses exploratory data even when the six-symbol study is blocked. Source and price adjustments may be unverified.</p>
+It uses exploratory data even when the study is blocked. Source and price adjustments may be unverified.</p>
 {results}
 <p>Negative values favor Bayesian change detection over exponentially weighted variance (EWMA).
 The score is a difference in QLIKE forecast loss. An interval spanning zero leaves the comparison unresolved.

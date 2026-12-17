@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import hashlib
+from io import BytesIO
 from pathlib import Path
 from typing import Mapping
 
@@ -41,7 +42,7 @@ def audit_symbol(symbol: str, frame: pd.DataFrame, *, source: str,
     """Reject unknown price bases; do not repair missing data with forward fills."""
     if not symbol.isascii() or not symbol.isupper() or not symbol.replace('.', '').isalnum():
         raise ValueError('Invalid symbol')
-    if not source or not isinstance(source, str):
+    if not isinstance(source, str) or not source.strip():
         raise ValueError('Source must be declared')
     if not isinstance(sha256, str) or len(sha256) != 64 or any(c not in '0123456789abcdef' for c in sha256):
         raise ValueError('Expected source SHA256')
@@ -104,9 +105,16 @@ def load_manifest(path: Path) -> tuple[dict, dict[str, pd.DataFrame]]:
         local=(base/meta['path']).resolve()
         if not local.is_relative_to(base) or not local.is_file():
             raise ValueError(f'{sym}: unsafe or missing local CSV path')
-        sha=hashlib.sha256(local.read_bytes()).hexdigest()
+        raw=local.read_bytes()
+        sha=hashlib.sha256(raw).hexdigest()
+        if 'sha256' in meta and meta['sha256'] != sha:
+            raise ValueError(f'{sym}: changed CSV digest')
         from .core import load_bars
-        daily[sym]=load_bars(str(local))
+        daily[sym]=load_bars(BytesIO(raw))
+        # load_bars normalizes timestamps for older imports. A raw daily study
+        # must reject intraday or offset timestamps before that loses information.
+        if pd.read_csv(BytesIO(raw),dtype=str)['date'].tolist()!=daily[sym].date.dt.strftime('%Y-%m-%d').tolist():
+            raise ValueError(f'{sym}: expected plain session dates')
         records[sym]={'source':meta['source'],'price_basis':meta['price_basis'],'sha256':sha,'path':meta['path']}
     return records,daily
 
@@ -115,7 +123,15 @@ def audit_universe(records: Mapping[str,dict], daily: Mapping[str,pd.DataFrame],
     symbols={sym:audit_symbol(sym,daily[sym],source=meta['source'],price_basis=meta['price_basis'],
                               sha256=meta['sha256'],min_sessions=min_sessions)
              for sym,meta in sorted(records.items())}
-    shared=set.intersection(*(set(_days(daily[sym])) for sym in ('SPY','QQQ','NVDA','SMH','XLK','IWM')))
+    required=('SPY','QQQ','NVDA','SMH','XLK','IWM')
+    if not set(required).issubset(records):
+        raise ValueError('Missing required research symbol metadata')
+    calendars={s:set(_days(daily[s])) for s in required}
+    shared=set.intersection(*calendars.values())
+    for s,days in calendars.items():
+        if days!=calendars['SPY']:
+            symbols[s]['errors'].append('unequal_session_dates')
+            symbols[s]['ready_for_fill_simulation']=False
     bad=[sym for sym,audit in symbols.items() if not audit['ready_for_fill_simulation']]
     return {'schema':'quantdesk.data_audit.v1','ready':not bad and len(shared)>=min_sessions,
             'failed_symbols':bad,'shared_completed_sessions':len(shared),

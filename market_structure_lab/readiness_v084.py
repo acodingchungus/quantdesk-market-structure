@@ -1,6 +1,6 @@
-"""Local research inventory, immutable six-symbol downloads and gated study."""
+"""Local inventory and independent daily levels and cross-market studies."""
 import argparse
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
 from importlib.util import find_spec
@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from .core import load_bars
+from .actions_v084 import Action, schedule
+from .comparison_v084 import TARGETS, capacity
 from .fetch_alpaca_context import fetch_daily, save
 from .session_dates_v084 import calendar, OfflineDates
 
@@ -25,26 +27,41 @@ def sessions(start, end):
     return calendar().sessions_in_range(start, end).tz_localize(None)
 
 
-def download(folder, start, end, feed, key, secret, *, fetcher=fetch_daily):
-    """Write once. Publish the hash manifest only when all six downloads finish."""
+def _frame_digest(frame):
+    return sha256(frame.to_csv(index=False, lineterminator="\n").encode()).hexdigest()
+
+
+def download(folder, start, end, feed, key, secret, *, fetcher=fetch_daily, levels=False):
+    """One write per snapshot. A partial download cannot pass the audit."""
+    symbols = TARGETS if levels else SYMBOLS
     first, last = date.fromisoformat(start), date.fromisoformat(end)
+    limit = 5475 if levels else 900
     if (feed not in ("iex", "sip") or last >= datetime.now(ET).date()
-            or not 0 < (last - first).days <= 900):
-        raise ValueError("Expected historical endpoints at most 900 days apart and one feed")
+            or not 0 < (last - first).days <= limit):
+        raise ValueError(f"Expected historical endpoints at most {limit} days apart and one feed")
     if len(sessions(first, last)) < MINIMUM:
         raise ValueError("Requested range has fewer than 250 sessions")
     for symbol, day in KNOWN_SPLITS.items():
-        if first < date.fromisoformat(day) <= last:
+        if symbol in symbols and first < date.fromisoformat(day) <= last:
             raise ValueError(f"{symbol} split on {day}. Choose a window without a raw split crossing.")
     folder.mkdir(parents=True, exist_ok=False)
     manifest = {"schema": "quantdesk.snapshot.v1", "feed": feed, "start": start,
                 "end": end, "hashes": {}}
-    for symbol in SYMBOLS:
-        rows = fetcher(symbol, start, end, feed, key, secret)
+    # Split long target histories into balanced, non-overlapping requests so
+    # the final request cannot consist solely of a holiday or weekend.
+    count = (last - first).days + 1
+    parts = (count + 900) // 901
+    for symbol in symbols:
+        rows = []
+        for i in range(parts):
+            a = first + timedelta(days=count * i // parts)
+            b = first + timedelta(days=count * (i + 1) // parts - 1)
+            rows.extend(fetcher(symbol, a.isoformat(), b.isoformat(), feed, key, secret))
         path = folder / f"{symbol}.csv"
         save(rows, path, {"provider": "Alpaca", "symbol": symbol, "feed": feed,
                           "adjustment": "raw", "start": start, "end": end})
         manifest["hashes"][symbol] = sha256(path.read_bytes()).hexdigest()
+    manifest["retrieved_at_utc"] = datetime.now(timezone.utc).astimezone(timezone.utc).isoformat()
     with (folder / "snapshot.json").open("x", encoding="utf-8") as stream:
         json.dump(manifest, stream, indent=2)
 
@@ -67,7 +84,7 @@ def _read_symbol(folder, symbol, snapshot, item):
         raise ValueError("invalid_metadata")
     start, end = str(days[0].date()), str(days[-1].date())
     expected = sessions(start, end)
-    item.update(rows=len(days), start=start, end=end, sha256=digest,
+    item.update(rows=len(days), start=start, end=end, sha256=digest, frame_sha256=_frame_digest(frame),
                 provider=meta.get("provider"), feed=meta.get("feed"),
                 basis=meta.get("adjustment"),
                 missing=expected.difference(days).strftime("%Y-%m-%d").tolist(),
@@ -103,8 +120,9 @@ def _read_symbol(folder, symbol, snapshot, item):
     return frame
 
 
-def inspect_data(folder):
+def inspect_data(folder, *, levels=False):
     """Load once and retain the same in-memory frames for the subsequent study."""
+    symbols = TARGETS if levels else SYMBOLS
     snapshot_path = folder / "snapshot.json"
     snapshot = None
     blockers = []
@@ -120,7 +138,7 @@ def inspect_data(folder):
     else:
         blockers.append("missing_snapshot_manifest")
     items, frames = {}, {}
-    for sym in SYMBOLS:
+    for sym in symbols:
         item = items[sym] = {"errors": []}
         try:
             frames[sym] = _read_symbol(folder, sym, snapshot, item)
@@ -130,7 +148,7 @@ def inspect_data(folder):
     for frame in frames.values():
         union = union.union(pd.DatetimeIndex(frame.date))
     common = union
-    for sym in SYMBOLS:
+    for sym in symbols:
         dates = pd.DatetimeIndex(frames[sym].date) if sym in frames else pd.DatetimeIndex([])
         common = common.intersection(dates)
         absent = union.difference(dates)
@@ -145,7 +163,30 @@ def inspect_data(folder):
         blockers.append("install_exchange_calendars_for_study")
     if find_spec("market_structure_lab.research_pipeline_v083") is None:
         blockers.append("update_local_checkout_to_v083")
+    actions = None
+    if levels and (folder / "actions.json").is_file():
+        try:
+            raw = (folder / "actions.json").read_bytes()
+            supplied = json.loads(raw)
+            if (not snapshot or not isinstance(supplied, dict) or not supplied.get("source")
+                    or supplied.get("hashes") != {s: snapshot["hashes"][s] for s in TARGETS}
+                    or not isinstance(supplied.get("events"), list)):
+                raise ValueError("Expected an action ledger bound to both target digests")
+            events = [Action(**e) for e in supplied["events"]]
+            dates = common.strftime("%Y-%m-%d").tolist()
+            if any(e.ex_date not in dates for e in events):
+                raise ValueError("Action outside reviewed session range")
+            schedule(events, dates)
+            if any(e.kind == "split" for e in events):
+                blockers.append("split_signal_rebase_required")
+            actions = {"sha256": sha256(raw).hexdigest(), "ledger": supplied}
+        except (ValueError, TypeError, KeyError, OverflowError, OSError):
+            blockers.append("invalid_action_ledger")
     report = {"ready": not blockers, "blockers": blockers, "calendar": calendar().name,
+              "experiment": "E01" if levels else "cross_confirmation",
+              "snapshot_retrieved_at_utc": (snapshot or {}).get("retrieved_at_utc"),
+              "actions": actions,
+              "maximum_candidates_per_arm": capacity(len(common)),
               "shared_dates": len(common), "minimum": MINIMUM,
               "shared_range": [str(common[0].date()), str(common[-1].date())] if len(common) else [],
               "symbols": items}
@@ -155,6 +196,14 @@ def inspect_data(folder):
 def study(report, frames, destination):
     if not report["ready"]:
         raise ValueError("Resolve all readiness blockers first")
+    if set(frames) != set(report["symbols"]) or any(
+            _frame_digest(frame) != report["symbols"][s]["frame_sha256"] for s, frame in frames.items()):
+        raise ValueError("Data changed after audit")
+    if report["experiment"] == "E01":
+        from .comparison_v084 import compare
+        return compare(report, frames, destination)
+    if report["experiment"] != "cross_confirmation" or set(frames) != set(SYMBOLS):
+        raise ValueError("Expected all six symbols for confirmation")
     from .research_pipeline_v083 import create_study, export_study
     records = {s: {"source": "Alpaca " + x["feed"], "price_basis": x["basis"],
                    "sha256": x["sha256"]} for s, x in report["symbols"].items()}
@@ -167,6 +216,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--study", action="store_true", help="Run after successful checks")
+    parser.add_argument("--levels", action="store_true", help="E01 paired SPY/QQQ levels study only")
     parser.add_argument("--open", action="store_true", help="Open the new local HTML report")
     parser.add_argument("--download", nargs=2, metavar=("START", "END"),
                         help="Explicit read-only Alpaca request into a NEW directory")
@@ -177,8 +227,17 @@ def main(argv=None):
             from .credentials import get_alpaca_credentials
             if args.data_dir.exists():
                 raise ValueError("Choose a new snapshot folder. Existing data is preserved.")
-            download(args.data_dir, *args.download, args.feed, *get_alpaca_credentials())
-        report, frames = inspect_data(args.data_dir)
+            download(args.data_dir, *args.download, args.feed, *get_alpaca_credentials(), levels=args.levels)
+        report, frames = inspect_data(args.data_dir, levels=args.levels)
+        if args.levels and args.study and not report["ready"]:
+            from .comparison_v084 import check_replay
+            try:
+                print("Checking historical cutoff consistency only. The study remains blocked.")
+                report["diagnostic"] = check_replay(frames, calendar())
+                check = report["diagnostic"]
+                print("Cutoffs:", check["cutoffs"], "Mismatches:", len(check["mismatches"]))
+            except (ValueError, KeyError, IndexError, TypeError, OverflowError) as exc:
+                report["diagnostic_error"] = str(exc)
         root = Path("outputs/v084")
         root.mkdir(parents=True, exist_ok=True)
         out = Path(tempfile.mkdtemp(prefix="check-", dir=root))
@@ -187,13 +246,15 @@ def main(argv=None):
             print(sym, info.get("rows", 0), info.get("start", "?"), info.get("end", "?"),
                   ", ".join(info["errors"]) or "OK")
         print("Shared dates:", report["shared_dates"], "/", MINIMUM, report["shared_range"])
+        if args.levels:
+            print("Theoretical maximum signals per arm:", report["maximum_candidates_per_arm"])
         print("Audit:", out / "audit.json")
+        from .review_v084 import render
+        page = out / "review.html"
+        page.write_text(render(report, args.data_dir), encoding="utf-8")
+        print("Local review:", page)
         if args.open:
             import webbrowser
-            from .review_v084 import render
-            page = out / "review.html"
-            page.write_text(render(report, args.data_dir), encoding="utf-8")
-            print("Local review:", page)
             if not report["ready"] or not args.study:
                 webbrowser.open(page.resolve().as_uri())
         if not report["ready"]:
