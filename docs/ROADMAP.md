@@ -1,48 +1,51 @@
-# Research roadmap
+# QuantDesk research roadmap
 
-## Completed (through v0.4)
+**Baseline** — [v0.8.3 merged in PR #12](https://github.com/acodingchungus/quantdesk-market-structure/pull/12). **Next release** — v0.8.4, real-data readiness and reproducible local testing. Later milestones are proposals.
 
-Daily SPY/QQQ research engine, volatility-normalized KDE levels, point-in-time historical replay, offline replay exports, local Python web server, SQLite notes, automated tests and Midnight Navy dashboard.
+The next research question is whether cross-asset confirmation improves SPY/QQQ results after costs, and how many opportunities it removes. Keep both policies frozen while gathering evidence. A reliable run with a negative or inconclusive result still counts as a successful engineering release.
 
-## Implemented in v0.4
+## v0.8.4 — Make the real-data study repeatable
 
-- Timestamped intraday data ingestion with timezone, session and missing-bar audits.
-- Multi-timeframe replay that never reveals future data.
-- Close-confirmed first-touch / reaction labels and a descriptive first-touch research export at 5/15/30/60-minute horizons (not a trading backtest).
-- Point-in-time replay tests that reject future intraday candles and frozen prior-day zone maps. **Matched controls and new untouched validation are not yet implemented for the intraday study.**
+The [local research preview](RESEARCH_V084.md) adds a six-symbol readiness report and a separate volatility forecast comparison. Keep forecast research disconnected from orders and strategy selection. The next independent strategy candidate is trend continuation, evaluated against the frozen KDE policies and a static mix before testing conditional switching.
 
-## Later experiments
+1. **Establish the baseline.** Bring the local checkout up to merged main without discarding local work. Use a feature branch in the existing folder. Install the declared dependencies, run the full suite (162 tests reported for v0.8.3) and reproduce the synthetic demo, audit and study.
+2. **Explain failures before computing signals.** Show each symbol's provider, feed, price basis, date range, row count, gaps and file hash. Report the shared range and the first mismatched dates. Use the same calendar check for audit and study. Today the audit accepts sufficient overlap while the study requires identical date sequences.
+3. **Prepare a separate research dataset.** Preserve the original CSVs. Verify source records or fetch fresh raw daily bars for SPY, QQQ, NVDA, SMH, XLK and IWM over one explicit window of completed NYSE sessions. Target the full available common history with a minimum of 250 aligned sessions. Record source evidence and hashes in a local manifest. Reject unknown or adjusted prices, missing sessions and silent fills. Never shorten the window silently to get a pass.
+4. **Provide one local entry point.** Run the readiness check and, on success, the existing study with $100 simulated cash. Open the HTML report or show the specific blockers. Keep synthetic mode separate. Updates run in the same folder without release ZIPs. Keep credentials, manifests, market data, journals and reports out of Git.
 
-- Actual trade-level volume-at-price / liquidity visualization; cannot infer resting orders from volume alone.
-- Market regime features (VIX, sectors, trend) with correlation controls.
-- Historical options quotes, 0–3 DTE IV/Greeks, execution-cost modeling.
-- Statistical ML baselines and a local AI research assistant.
+**Acceptance tests**
 
-No trading execution or unverified profitability claims are part of this repository.
+- [ ] The check rejects short history, mismatched endpoints even with 250 shared dates, internal gaps, unknown source, adjusted prices and changed files. A failed check cannot launch a study or display a stale success.
+- [ ] Six verified series pass the default audit and the study on the same dates. Two independent runs with identical inputs and code produce the same run ID, decisions and equity ledgers in separate output folders.
+- [ ] The existing tests and new regressions pass. Local review covers both a blocked run and a successful report. If provider access is missing, record the blocker and leave real-data readiness open.
 
-## v0.5 — Implemented locally, pending merge
+## v0.8.5 — Compare the frozen policies and start forward observation
 
-- Optional executed-tick CSV importer; price-binned share volume; POC/VWAP/value area.
-- Profile panel and POC/VA price overlays, updated only with historically observed prints.
-- No true order book; no volume-profile inference when tick data is absent.
-- Next validation objective: historical conditional reaction rates with suitable licensed market prints.
+- Show KDE alone and KDE with confirmation side by side in Research Lab. Hold dates, starting cash, sizing and cost assumptions constant. Report net return, drawdown, completed trades, time invested and skips by reason. Separate missing peer data from rejected signals. Include a higher-cost sensitivity run.
+- Label previously examined history as retrospective. A sparse sample stays inconclusive. Record the policy versions, evaluation window, metrics and review date before observing new sessions.
+- After each completed session, save both decisions, including no-trade reasons, input hashes and timestamps before the next eligible open. Append outcomes separately after they mature. Flag missed runs and data revisions. Never recreate missed decisions as prospective evidence.
 
-## v0.6 — Implemented Market Intelligence workspaces
+**Exit test** — Replaying a saved snapshot reproduces its decisions. Changing later bars cannot alter earlier decisions. A restart cannot duplicate a record. New observations remain separate from historical simulations.
 
-- Live Market / Historical Replay / Research Lab tab separation.
-- Optional read-only Alpaca IEX or entitled SIP WebSocket stock observations, always off by default.
-- Daily prior-session-only SPY/QQQ momentum and volatility; optional sector-relative-strength inputs stored locally.
-- No VIX or true market-depth feed, no real-time chart backfill, no live order functionality.
+## v0.9 — Alpaca paper execution only
 
-## Future milestones
+Keep the research engine order-free. Build a separate, disabled-by-default paper adapter. Start with a simulated broker and failure tests before connecting a paper account.
 
-- Historical multi-day minute/trade ingestion, feed/adjustment audits, tick corrections and condition eligibility policy.
-- Validated sector/VIX data entitlements and full source provenance.
-- Statistical matched-controls experiments and prospective out-of-sample validation.
-- Historical options quotes/IV/Greeks, spread-aware fill models, and research-only ML.
+- Require a verified paper account, fresh inputs and an eligible session. Restrict orders to long-only SPY/QQQ, available cash, at most two positions and the frozen 10% initial-cash allocation per position. Enforce a configured loss limit and an emergency stop.
+- Persist intent before submission. Use a stable client order ID. Reconcile open orders, fills, positions and cash before resuming after interruption. Pause on ambiguous broker state.
+- Test crashes before and after submission, timeouts, duplicate events, partial fills, rejections, disconnects and stale feeds. Confirm zero duplicate submissions and reconcile the local ledger to the paper account.
 
-## v0.6.1 — Graphite Terminal (visual update)
+**Activation gate** — Require the real-data replay checks, working forward log, passing failure tests and explicit approval for a supervised paper run. Compare intended and observed paper fills. Keep unattended operation off until the host and recovery behavior prove reliable. Live capital requires a separate decision.
 
-- Applied graphite / high-contrast palette and consistent green, red and yellow chart semantics.
-- Sharpened panels, tabs, journal, form controls, histograms and mobile presentation.
-- Updated UI theme tests while leaving market calculations and local backend unchanged.
+## Release workflow
+
+Develop and test locally. Publish each version on a fresh branch with its own pull request, test results, known limitations and an exact commit link. Add fixes as new commits and preserve prior versions. The maintainer chooses when to merge into main. See the [version history and restore instructions](VERSIONS.md).
+
+## Shipped work and deferred research
+
+- **v0.1–v0.4** — KDE/ATR zones, causal daily and intraday replay, session audits, first-touch studies, local dashboard and SQLite journal.
+- **v0.5–v0.6.x** — Trade-print volume profile, read-only market monitoring, historical archives and workstation redesigns.
+- **v0.7.x** — Daily event studies, baseline comparisons, multi-asset backfill and replay performance improvements.
+- **v0.8.0–v0.8.3** — Synchronized cross-market comparisons, adaptive watchlists, causal confirmation factors and [reproducible daily research](https://github.com/acodingchungus/quantdesk-market-structure/blob/df3c8ee3314ede640d99c0643f73ee3f1b2e771e/README_V083_RESEARCH_FOUNDATION.md).
+
+Revisit intraday matched controls, trade corrections, corporate actions, licensed VIX/futures and macro data, options quotes and ML after the daily workflow is measurable. Paper execution alone establishes no trading edge.
