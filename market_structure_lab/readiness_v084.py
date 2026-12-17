@@ -13,6 +13,8 @@ import pandas as pd
 
 from .core import load_bars
 from .actions_v084 import Action, schedule
+from .archive_audit_v085 import reconcile
+from .evidence_v085 import collect_actions, collect_quotes, review_actions, verify_quotes
 from .comparison_v084 import TARGETS, capacity
 from .fetch_alpaca_context import fetch_daily, save
 from .session_dates_v084 import calendar, OfflineDates
@@ -31,9 +33,12 @@ def _frame_digest(frame):
     return sha256(frame.to_csv(index=False, lineterminator="\n").encode()).hexdigest()
 
 
-def download(folder, start, end, feed, key, secret, *, fetcher=fetch_daily, levels=False):
+def download(folder, start, end, feed, key, secret, *, fetcher=fetch_daily, levels=False,
+             with_actions=False, action_opener=None):
     """One write per snapshot. A partial download cannot pass the audit."""
     symbols = TARGETS if levels else SYMBOLS
+    if with_actions and not levels:
+        raise ValueError("Corporate action evidence requires the two-target study")
     first, last = date.fromisoformat(start), date.fromisoformat(end)
     limit = 5475 if levels else 900
     if (feed not in ("iex", "sip") or last >= datetime.now(ET).date()
@@ -61,6 +66,9 @@ def download(folder, start, end, feed, key, secret, *, fetcher=fetch_daily, leve
         save(rows, path, {"provider": "Alpaca", "symbol": symbol, "feed": feed,
                           "adjustment": "raw", "start": start, "end": end})
         manifest["hashes"][symbol] = sha256(path.read_bytes()).hexdigest()
+    if with_actions:
+        manifest["provider_actions_sha256"] = collect_actions(
+            folder, start, end, manifest["hashes"], (key, secret), action_opener)
     manifest["retrieved_at_utc"] = datetime.now(timezone.utc).astimezone(timezone.utc).isoformat()
     with (folder / "snapshot.json").open("x", encoding="utf-8") as stream:
         json.dump(manifest, stream, indent=2)
@@ -182,7 +190,27 @@ def inspect_data(folder, *, levels=False):
             actions = {"sha256": sha256(raw).hexdigest(), "ledger": supplied}
         except (ValueError, TypeError, KeyError, OverflowError, OSError):
             blockers.append("invalid_action_ledger")
+    provider = None
+    if (folder / "provider_actions.json").exists() or "provider_actions_sha256" in (snapshot or {}):
+        try:
+            provider = review_actions(folder, snapshot or {})
+            if provider["review"]:
+                blockers.append("provider_actions_need_review")
+            if actions:
+                observed = sorted((e["symbol"], e["ex_date"], e["rate"], e["pay_date"])
+                                  for e in provider["cash_dividends"])
+                supplied_events = sorted((e.symbol, e.ex_date, e.value, e.pay_date)
+                                         for e in events if e.kind == "dividend")
+                if observed != supplied_events:
+                    blockers.append("action_ledger_conflict")
+        except (ValueError, TypeError, AttributeError, KeyError, OverflowError, OSError):
+            blockers.append("invalid_provider_actions")
+    archive = reconcile(folder, frames)
+    if any(x["basis_review"] or x["over_30_bp"] for x in archive.values()):
+        blockers.append("review_daily_basis")
     report = {"ready": not blockers, "blockers": blockers, "calendar": calendar().name,
+              "sip_archive": archive,
+              "provider_action_review": provider,
               "experiment": "E01" if levels else "cross_confirmation",
               "snapshot_retrieved_at_utc": (snapshot or {}).get("retrieved_at_utc"),
               "actions": actions,
@@ -217,17 +245,38 @@ def main(argv=None):
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--study", action="store_true", help="Run after successful checks")
     parser.add_argument("--levels", action="store_true", help="E01 paired SPY/QQQ levels study only")
+    parser.add_argument("--with-actions", action="store_true", help="Archive provider events with --levels --download")
+    parser.add_argument("--quotes", metavar="DAY", help="Request two historical SIP windows for both targets")
+    parser.add_argument("--verify-quotes", action="store_true", help="Verify existing quote sample offline")
     parser.add_argument("--open", action="store_true", help="Open the new local HTML report")
     parser.add_argument("--download", nargs=2, metavar=("START", "END"),
                         help="Explicit read-only Alpaca request into a NEW directory")
     parser.add_argument("--feed", choices=("sip", "iex"), default="sip")
     args = parser.parse_args(argv)
+    if sum(map(bool, (args.quotes, args.verify_quotes, args.download))) > 1:
+        parser.error("Select one collection or verification operation")
+    if args.with_actions and not (args.levels and args.download):
+        parser.error("Use --with-actions with --levels --download")
+    if (args.quotes or args.verify_quotes) and (args.feed != "sip" or args.levels):
+        parser.error("Quote samples use SIP in a dedicated directory")
     try:
+        if args.quotes or args.verify_quotes:
+            if args.quotes:
+                if args.data_dir.exists():
+                    raise ValueError("Choose a new quote folder")
+                from .credentials import get_alpaca_credentials
+                collect_quotes(args.data_dir, args.quotes, get_alpaca_credentials())
+            result = verify_quotes(args.data_dir)
+            print("SIP quote sample:", result["day"], args.data_dir / "quotes.json")
+            for symbol, row in result["symbols"].items():
+                print(symbol, row["status"], "entry rows", row["entry"]["rows"], "exit rows", row["exit"]["rows"])
+            return 0 if all(r["status"] == "paired" for r in result["symbols"].values()) else 2
         if args.download:
             from .credentials import get_alpaca_credentials
             if args.data_dir.exists():
                 raise ValueError("Choose a new snapshot folder. Existing data is preserved.")
-            download(args.data_dir, *args.download, args.feed, *get_alpaca_credentials(), levels=args.levels)
+            download(args.data_dir, *args.download, args.feed, *get_alpaca_credentials(),
+                     levels=args.levels, with_actions=args.with_actions)
         report, frames = inspect_data(args.data_dir, levels=args.levels)
         if args.levels and args.study and not report["ready"]:
             from .comparison_v084 import check_replay
@@ -238,7 +287,7 @@ def main(argv=None):
                 print("Cutoffs:", check["cutoffs"], "Mismatches:", len(check["mismatches"]))
             except (ValueError, KeyError, IndexError, TypeError, OverflowError) as exc:
                 report["diagnostic_error"] = str(exc)
-        root = Path("outputs/v084")
+        root = Path("outputs/v085")
         root.mkdir(parents=True, exist_ok=True)
         out = Path(tempfile.mkdtemp(prefix="check-", dir=root))
         (out / "audit.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
