@@ -583,6 +583,11 @@ def make_handler(store: ResearchStore, port: int, live: LiveTape | None = None, 
                     self._json(200, store.intelligence(date))
                 elif info.path == '/api/experiments':
                     self._json(200, store.experiments(sym, query.get('cost_bps',['5'])[0]))
+                elif info.path == '/api/strategy-lab':
+                    from .strategy_lab_v086 import evaluate
+                    self._json(200, evaluate(store.data_dir, query.get('trial',['bond'])[0],
+                                             query.get('source',['local'])[0],
+                                             int(query.get('bp',['6'])[0]), int(query.get('cash',['10000'])[0])))
                 elif info.path == '/api/live':
                     self._json(200, (live or LiveTape()).snapshot())
                 elif info.path == '/api/watchlist':
@@ -680,7 +685,7 @@ def main():
     server = ThreadingHTTPServer(('127.0.0.1', args.port), make_handler(store, args.port, live, watchlist))
     server.daemon_threads = True
     url = f'http://127.0.0.1:{args.port}/'
-    print('\nQuantDesk Market Structure Workstation v0.8.2 (v0.7 KDE/strategy preserved)')
+    print('\nQuantDesk Market Structure Workstation v0.8.6')
     print('URL:', url)
     print('Mode: LOCALHOST ONLY | HISTORICAL RESEARCH | NO BROKER | NO ORDERS')
     for entry in store.status()['data']:
