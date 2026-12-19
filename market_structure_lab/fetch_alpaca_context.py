@@ -32,7 +32,8 @@ def fetch(symbol, start, end, feed, key, secret, opener=urlopen):
 def fetch_daily(symbol, start, end, feed, key, secret, opener=urlopen):
     """Read raw daily bars for a separate research snapshot or context import."""
     from .universe import ALL_SYMBOLS
-    if symbol not in ALL_SYMBOLS or feed not in {'iex','sip'}:
+    # Treasury funds are daily research inputs only. Do not expand trading or live universes.
+    if symbol not in (*ALL_SYMBOLS, 'IEF', 'BIL') or feed not in {'iex','sip'}:
         raise ValueError('Invalid context symbol or feed')
     a,b = date.fromisoformat(start),date.fromisoformat(end)
     if a > b or b >= datetime.now(ET).date() or (b-a).days > 900:

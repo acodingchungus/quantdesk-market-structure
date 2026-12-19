@@ -1,6 +1,10 @@
 # QuantDesk research roadmap
 
-**Baseline** — [v0.8.3 merged in PR #12](https://github.com/acodingchungus/quantdesk-market-structure/pull/12). **Next release** — v0.8.4, real-data readiness and reproducible local testing. Later milestones are proposals.
+**Merged baseline** is [v0.8.3 in PR #12](https://github.com/acodingchungus/quantdesk-market-structure/pull/12). Each later version builds on the preceding branch until reviewed.
+
+## v0.8.6 - Compare independent hypotheses
+
+The [Research Lab comparisons](RESEARCH_V086.md) build on [v0.8.5 data checks](RESEARCH_V085.md). Compare Treasury momentum with SPY's own trend, sector highs with six-month returns, and SPY KDE with prior-day levels. Keep the studies independent. Next, obtain full histories with reviewed actions and timestamped quotes, freeze a calibration period and test whether different exposure explains the results before considering any strategy selection rule.
 
 The first research question is whether KDE adds value over ordinary price levels on identical SPY and QQQ dates. Measure cross-asset confirmation separately on synchronized six-symbol history. A reliable run with a negative or inconclusive result still counts as a successful engineering release.
 

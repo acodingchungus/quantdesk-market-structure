@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>QuantDesk v0.8.2 · Cross-Asset Signal Research</title>
+<title>QuantDesk v0.8.6 | Market Structure Workstation</title>
 <style>
 /* QuantDesk v0.6.2 — Midnight Graphite. Self-contained CSS and JS; no remote assets. */
 :root {
@@ -542,6 +542,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .signalTable th{color:var(--ink-muted);font-weight:650}
 .signalWarning{color:var(--caution);font-size:12px;margin-top:10px}
 @media(max-width:699px){.signalLab{padding:0 10px 11px}.signalForm{gap:7px}.signalForm button{min-height:42px}}
+#strategyLab{margin-bottom:14px}
+#labTrials button[aria-pressed=true]{border-color:var(--positive);background:var(--positive-surface);color:var(--ink-primary)}
+#strategyLab details{margin-top:14px}
+#strategyLab summary{cursor:pointer;font-size:12px;color:var(--ink-secondary)}
+#strategyLab .sub{line-height:1.6}
+.labChart{background:var(--surface-inset);padding:10px;margin:10px 0;border-radius:var(--radius-md);border:1px solid var(--stroke-subtle)}
+.labChart figcaption{gap:18px;font-size:12px;font-variant-numeric:tabular-nums}
+.labChart svg{display:block;width:100%;max-height:260px}
+@media(max-width:660px){.labChart{overflow:auto}.labChart svg{min-width:620px}.labChart figcaption{gap:6px 14px}}
 </style></head>
 <body>
 <header><div class="brand"><div class="mark" aria-hidden="true">Q</div><div><h1>QuantDesk <span class="suffix">/ Market Structure Workstation</span></h1><p>Local Python research engine · browser dashboard · SQLite journal</p></div></div><div class="tags"><span class="chip safe"><span class="dot" aria-hidden="true"></span>127.0.0.1 LOCAL</span><span class="chip" id="modeBadge">HISTORICAL DATA</span><span class="chip">NO BROKER / NO ORDERS</span></div></header>
@@ -605,6 +614,26 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 <section><h3>Last observed trade / quote / bar</h3><div id="livePrices" class="marketRows">No live observations received.</div></section></div>
 </div></section>
 <section id="researchWorkspace" class="workspace" hidden aria-label="Historical market intelligence">
+<div id="strategyLab" class="workspaceBody panel">
+  <div class="experimentHead">
+    <div><h2>Strategy comparisons <span class="version">v0.8.6</span></h2>
+    <div class="sub">Matched dates and costs within each study &middot; Research only</div></div>
+    <div class="experimentFilters">
+      <label for="labSource">Data</label><select id="labSource"><option value="local">Local history</option><option value="demo">Synthetic demo</option></select>
+      <label for="labCash">Capital</label><select id="labCash"><option value="10000">$10,000</option><option value="100">$100</option></select>
+      <label for="labBP">Per side</label><select id="labBP"><option value="3">3 bp</option><option selected value="6">6 bp</option><option value="12">12 bp</option></select>
+      <button id="labRefresh" type="button">Rerun</button>
+    </div>
+  </div>
+  <div id="labTrials" class="experimentFilters" role="group" aria-label="Choose comparison">
+    <button type="button" data-study="bond" aria-pressed="true">Treasury momentum</button>
+    <button type="button" data-study="sector" aria-pressed="false">Sector rotation</button>
+    <button type="button" data-study="kde" aria-pressed="false">SPY levels</button>
+  </div>
+  <p class="sub" id="labRule"></p>
+  <div role="status" id="labStatus" class="experimentNotice"></div>
+  <div id="labResult"></div>
+</div>
 <div class="workspaceBody panel">
 <div class="workspaceHead"><div><h2>Market intelligence <span class="version">v0.7.3</span></h2><div class="sub">Point-in-time daily returns · realized volatility · index correlation · sector relative strength</div></div>
 <div class="group"><label class="sub" for="researchDate">Research session</label><input id="researchDate" type="date" class="researchDateInput"/><button id="researchRefresh" type="button">Analyze</button><button id="researchUseReplay" type="button">Replay date</button></div></div>
@@ -659,7 +688,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   </div>
 </div>
 </section>
-<div class="foot">RESEARCH ONLY • v0.8.2 UI serves locally at 127.0.0.1, with no CDN or order integration. Live read-only data is opt-in and connects to Alpaca only when explicitly enabled. Supplied historical CSVs may use back-adjusted prices; displayed levels are not real-time and do not establish profitability. Daily bars do not contain executable intraday options fills. Executed-trade volume profiles appear only when explicitly supplied trade prints exist; they are not Level II depth, live liquidity, or executable options quotes. The v0.1/v0.2 research tests and offline replay files remain available separately.</div>
+<div class="foot">RESEARCH ONLY • v0.8.6 UI serves locally at 127.0.0.1, with no CDN or order integration. Live read-only data is opt-in and connects to Alpaca only when explicitly enabled. Supplied historical CSVs may use back-adjusted prices; displayed levels are not real-time and do not establish profitability. Daily bars do not contain executable intraday options fills. Executed-trade volume profiles appear only when explicitly supplied trade prints exist; they are not Level II depth, live liquidity, or executable options quotes. The v0.1/v0.2 research tests and offline replay files remain available separately.</div>
 </main>
 <script>
 'use strict';
@@ -896,6 +925,7 @@ function setWorkspace(mode){
    if(!$('researchDate').value&&app.dates.length)$('researchDate').value=app.dates[app.idx];
    showIntelligence();
    showStudy();
+   loadLab();
  }else{
    $('modeBadge').textContent=app.info?.data?.some(d=>d.is_synthetic_demo)?'SYNTHETIC DEMO':'HISTORICAL DATA';
    requestAnimationFrame(draw);
@@ -957,6 +987,117 @@ async function showIntelligence(){
  }
  }catch(e){if(ticket===researchTicket){showEmpty($('regimeMetrics'),'Research unavailable: '+e.message);}}
 }
+// Historical strategy comparisons. A local failure never selects a demo.
+let labTrial='bond', labRequest=0;
+const labRules={
+ bond:'At month-end, hold SPY if IEF beat BIL over 12 months. Compare with SPY beating BIL and with holding SPY. Requires 13 month-ends.',
+ sector:'Rank the original nine sectors by proximity to their 252-session high. Compare the top three with the top three by 126-session return and with all nine. Rebalance monthly.',
+ kde:'Compare SPY rejections at KDE zones and prior-day extremes with holding SPY. Each long entry lasts three sessions.'
+};
+function labTable(headers,rows){
+ const wrap=el('div','experimentTableWrap'), table=el('table','experimentTable');
+ wrap.tabIndex=0;
+ const head=table.createTHead().insertRow();
+ headers.forEach(h=>head.append(el('th','',h)));
+ const body=table.createTBody();
+ for(const cells of rows){
+  const row=body.insertRow();
+  for(const c of cells)row.insertCell().textContent=c;
+ }
+ wrap.append(table);
+ return wrap;
+}
+function labChart(data){
+ const fig=el('figure','labChart');
+ const svgTag=(tag,attrs)=>{
+  const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);
+  return node;
+ };
+ const svg=svgTag('svg',{viewBox:'0 0 940 186',role:'img','aria-label':'Simulated portfolio values in dollars by session'});
+ const lo=Math.min(...data.curves.flat()), hi=Math.max(...data.curves.flat());
+ const y=v=>hi===lo?90:164-146*(v-lo)/(hi-lo);
+ for(const value of new Set([hi,(lo+hi)/2,lo])){
+  svg.append(svgTag('line',{x1:84,x2:937,y1:y(value),y2:y(value),stroke:'var(--stroke-base)'}));
+  const label=svgTag('text',{x:4,y:y(value)+4,fill:'var(--ink-muted)','font-size':12});
+  label.textContent=money(value);
+  svg.append(label);
+ }
+ const legend=el('figcaption','experimentFilters');
+ const colors=['var(--positive)','var(--caution)','var(--chart-neutral-zone)'];
+ data.curves.forEach((values,j)=>{
+  const points=values.map((v,i)=>(84+852*i/(values.length-1)).toFixed(2)+','+y(v).toFixed(2)).join(' ');
+  svg.append(svgTag('polyline',{points,fill:'none',stroke:colors[j],'stroke-width':1.7,'stroke-dasharray':['none','6 2','2 2'][j]}));
+  const label=el('span','',data.stats[j].name+'  '+money(values.at(-1)));
+  label.style.color=colors[j];legend.append(label);
+ });
+ legend.append(el('span','sub',data.days[0]+' to '+data.days.at(-1)));
+ fig.append(legend,svg);
+ return fig;
+}
+function renderLab(data,out,status){
+ if(data.status==='blocked'){
+  status.textContent='Local study blocked. '+data.audit.blockers[0];
+  const entries=Object.entries(data.audit.rows);
+  if(entries.length)out.append(el('p','sub','Sessions on file  ·  '+entries.map(([s,n])=>s+' '+n).join('   /   ')));
+  const demo=el('button','primary','Try synthetic demo');
+  demo.type='button';demo.onclick=()=>{$('labSource').value='demo';loadLab();};
+  out.append(demo);
+  if(data.audit.blockers.length>1){
+   const details=el('details');
+   details.append(el('summary','','Show data checks'));
+   data.audit.blockers.slice(1).forEach(b=>details.append(el('p','sub',b)));
+   out.append(details);
+  }
+  return;
+ }
+ status.textContent=(data.source==='demo'?'Synthetic demo · Generated prices only. ':'Retrospective · Local snapshot. ')+
+  'Simulated next-open fills, zero cash yield. No forward validation or orders.';
+ const pair=data.pair, stats=el('div','experimentStats');
+ const number=v=>v==null?'—':v.toFixed(2);
+ const interval=a=>a?a.map(number).join(' to ')+' bp':'Insufficient history';
+ for(const [k,v] of [['Daily difference · first minus second',number(pair.mean_bp)+' bp'],['95% block bootstrap · '+pair.block+' '+pair.unit,interval(pair.ci)],['Different targets · next open observed',data.different+' of '+data.completed]]){
+  const card=el('div','statMini');card.append(el('span','',k),el('strong','',v));stats.append(card);
+ }
+ out.append(stats,labChart(data),labTable(['Portfolio','Net return','Max drawdown','Avg. exposure','Beta vs third','Turnover','Fills','Skipped','Costs'],
+  data.stats.map(s=>[s.name,number(s.net_pct)+'%',number(s.drawdown_pct)+'%',number(s.exposure_pct)+'%',number(s.beta),number(s.turnover)+'×',s.fills,s.skipped,money(s.costs)])));
+ const d=data.diagnostic;
+ if(d.states)out.append(el('p','sub','Both in SPY '+d.states.both_spy+' · Both in cash '+d.states.both_cash+' · Treasury only '+d.states.treasury_only+' · SPY trend only '+d.states.own_only+' · Disagreement episodes '+d.disagreement_episodes+' · Treasury switches '+data.switches));
+ if(d.common_holdings)out.append(el('p','sub','Portfolio overlap  ·  '+d.common_holdings.map((n,i)=>i+' of 3 shared in '+n+' months').join('  /  ')));
+ const details=el('details');
+ details.append(el('summary','','Recent decisions and sensitivity checks'));
+ const names=data.stats.slice(0,2).map(s=>s.name);
+ const target=v=>v.join(' · ')||(labTrial==='kde'?'No entry':'Cash');
+ details.append(labTable(['Signal close','Earliest open',...names,'Tied scores'],
+  [...data.decision_log].reverse().map(r=>[r.signal_date,r.earliest_date+(r.pending?' (pending)':''),target(r.targets[0]),target(r.targets[1]),[...new Set(r.ties.flat())].join(', ')||'—'])));
+ details.append(el('p','sub',Object.entries(pair.intervals).map(([n,a])=>n+' '+pair.unit+' · '+interval(a)).join('   /   ')),
+  el('p','sub','Daily difference by year (bp)  ·  '+Object.entries(pair.by_year_bp).map(([y,v])=>y+'  '+number(v)).join('   /   ')),
+  el('p','sub','All Januaries  '+number(pair.january_bp)+' bp  ·  Since 2022  '+number(pair.post_2021_bp)+' bp'),
+  el('p','sub','Daily difference without each year (bp)  ·  '+(Object.entries(pair.leave_year_out).map(([y,v])=>y+'  '+number(v)).join('   /   ')||'Insufficient history')),
+  el('div','experimentFooter',data.trial+' · '+data.calendar+' · Run '+data.run_id));
+ out.append(details);
+}
+async function loadLab(){
+ const request=++labRequest, out=$('labResult'),status=$('labStatus');
+ const params=new URLSearchParams({trial:labTrial,source:$('labSource').value,bp:$('labBP').value,cash:$('labCash').value});
+ $('labRule').textContent=labRules[labTrial];
+ out.replaceChildren();
+ status.textContent=params.get('source')==='local'?'Checking local history…':'Running synthetic demo…';
+ try{
+  const data=await api('/api/strategy-lab?'+params);
+  if(request===labRequest)renderLab(data,out,status);
+ }catch(err){
+  if(request===labRequest){out.replaceChildren();status.textContent='Study unavailable. '+err.message;}
+ }
+}
+for(const btn of $('labTrials').querySelectorAll('button'))btn.onclick=()=>{
+ labTrial=btn.dataset.study;
+ for(const b of $('labTrials').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b===btn));
+ loadLab();
+};
+for(const id of ['labSource','labBP','labCash'])$(id).onchange=loadLab;
+$('labRefresh').onclick=loadLab;
+
 // v0.7 retrospective research endpoint is isolated from Live and Replay.
 let studyTicket=0;
 async function showStudy(){
