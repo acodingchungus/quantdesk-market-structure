@@ -1,4 +1,4 @@
-"""Static, self-contained review for the local v0.8.4 launcher."""
+"""Static, self-contained review for the local launcher."""
 from html import escape
 from .volatility_v084 import run
 
@@ -14,6 +14,10 @@ def render(report, folder):
         "install_exchange_calendars_for_study": "Install exchange-calendars for study verification.",
         "update_local_checkout_to_v083": "Update this checkout to the merged v0.8.3 source.",
         "invalid_action_ledger": "Check distribution dates, sources, duplicate events and target file hashes.",
+        "review_daily_basis": "Review differences between raw SIP minute closes and daily prices before scoring.",
+        "provider_actions_need_review": "Review unsupported events or missing distribution coverage.",
+        "invalid_provider_actions": "Check provider event dates, amounts, duplicate IDs and file hashes.",
+        "action_ledger_conflict": "The supplied dividend ledger disagrees with the historical provider records.",
         "split_signal_rebase_required": "The level scanner requires a split-free window until prior levels can be rebased.",
     }
     guidance = ""
@@ -37,6 +41,24 @@ def render(report, folder):
         <div><table><tr><th>Level source</th><th>Signals</th><th>Distinct dates</th><th>Signals short of 100</th></tr>
         {sample}</table></div><p>These are diagnostic counts on unverified files. No returns are scored.</p></section>"""
     blockers = "".join(f"<li>{escape(labels[k])}</li>" for k in report["blockers"])
+    archive = ""
+    for sym, detail in report.get("sip_archive", {}).items():
+        if not detail["sessions"] and not detail["errors"]:
+            continue
+        shifts = "".join(f'<li>Near {s["session"]} the median gap moved from {s["before_bp"]:+.2f} '
+                         f'to {s["after_bp"]:+.2f} bp.</li>' for s in detail["basis_review"])
+        archive += (f'<h3>{escape(sym)} &middot; {detail["minutes"]:,} verified minutes</h3>'
+                    f'<p>{detail["compared"]} comparable sessions &middot; {len(detail["errors"])} failed files '
+                    f'&middot; {len(detail["missing_inside_range"])} gaps within coverage</p><ul>{shifts}</ul>')
+    if archive:
+        archive = ('<section><h2>Daily price reconciliation</h2><p>Raw SIP last-minute close relative to '
+                   'the daily file. A persistent shift can reflect adjustments or pricing conventions. '
+                   'Each side uses five completed sessions. Prices are unchanged.</p>' + archive + '</section>')
+    provider = report.get("provider_action_review")
+    if provider:
+        archive += (f'<section><h2>Corporate actions</h2><p>{len(provider["cash_dividends"])} historical '
+                    'cash distributions. Download time cannot establish original availability. '
+                    'Only a separate timestamped ledger credits the replay.</p></section>')
     status = "Inputs ready" if report["ready"] else "Study blocked"
     rows = []
     for sym, item in report["symbols"].items():
@@ -82,13 +104,13 @@ section{{border-top:1px solid #3e4857;margin-top:32px}}div{{overflow:auto}}
 table{{font-size:14px;background:#101511;width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}}
 td,th{{padding:12px;text-align:left;border-bottom:1px solid #324052}}td:first-child{{font-weight:700}}
 th{{color:#91a5be}}td:nth-child(3){{white-space:nowrap}}a{{color:#79e1c4}}
-</style><main><header>QUANTDESK &nbsp; / &nbsp; RESEARCH &nbsp; 0.8.4</header>
+</style><main><header>QUANTDESK &nbsp; / &nbsp; RESEARCH &nbsp; 0.8.5</header>
 <h1>{status}</h1><strong>{study} &nbsp; / &nbsp; {report['shared_dates']} shared dates &nbsp; / &nbsp; {report['minimum']} minimum</strong>
 {guidance}
 <p>{escape(report['calendar'])} &nbsp; · &nbsp; <a href="audit.json">Full audit</a></p>
 <ul>{blockers}</ul><div><table><thead><tr><th>Symbol</th><th>Rows</th><th>Coverage</th>
 <th>Source / feed / basis</th><th>Checks</th></tr></thead><tbody>{''.join(rows)}</tbody></table></div>
-{diagnostic}
+{archive}{diagnostic}
 <section><h2>Does detecting change improve volatility forecasts?</h2>
 <p>This separate diagnostic compares daily close returns from each ETF after 60 warmup returns.
 It uses exploratory data even when the study is blocked. Source and price adjustments may be unverified.</p>

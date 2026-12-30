@@ -1,7 +1,7 @@
 """NYSE daily dates for offline coverage diagnostics, never session times.
 
 Source: ICE holiday announcement Nov 10 2023 and Carter closure Dec 30 2024.
-See docs/RESEARCH_V084.md for links. Production studies require exchange-calendars.
+OfflineDates is a test fixture. Production prefers exchange-calendars, with a bounded XNYS schedule.
 """
 from functools import lru_cache
 
@@ -43,5 +43,6 @@ def calendar():
     except ModuleNotFoundError as exc:
         if exc.name != "exchange_calendars":
             raise
-        return OfflineDates()
+        from .calendar_v085 import BundledXNYS
+        return BundledXNYS()
     return exchange_calendars.get_calendar("XNYS")

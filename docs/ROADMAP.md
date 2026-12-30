@@ -21,7 +21,11 @@ The [local research preview](RESEARCH_V084.md) includes E00 replay integrity che
 - [ ] Six verified series pass the default audit and the study on the same dates. Two independent runs with identical inputs and code produce the same run ID, decisions and equity ledgers in separate output folders.
 - [ ] The existing tests and new regressions pass. Local review covers both a blocked run and a successful report. If provider access is missing, record the blocker and leave real-data readiness open.
 
-## v0.8.5 — Compare the frozen policies and start forward observation
+## v0.8.5 - Historical data checks
+
+The [v0.8.5 data workflow](RESEARCH_V085.md) adds a bounded exchange schedule, reconciliation of raw SIP archives against daily prices, historical action evidence and quote samples. First verify the provider workflow with actual data. Keep incomplete or revised records separate from information observable at a decision. Establish distribution coverage and validate quote conditions before any claim about performance.
+
+## Following research - Compare the frozen policies and start forward observation
 
 - Show KDE alone and KDE with confirmation side by side in Research Lab. Hold dates, starting cash, sizing and cost assumptions constant. Report net return, drawdown, completed trades, time invested and skips by reason. Separate missing peer data from rejected signals. Include a higher-cost sensitivity run.
 - Label previously examined history as retrospective. A sparse sample stays inconclusive. Record the policy versions, evaluation window, metrics and review date before observing new sessions.

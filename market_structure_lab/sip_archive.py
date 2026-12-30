@@ -23,6 +23,8 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from .intraday import load_minutes
+from .session_dates_v084 import calendar
+from functools import lru_cache
 from .universe import ALL_SYMBOLS, CORE
 
 ET = ZoneInfo('America/New_York')
@@ -41,11 +43,18 @@ def session_days(start: date, end: date):
         raise ValueError('Range must contain at most 93 calendar days; download one quarter at a time')
     if end >= datetime.now(ET).date():
         raise ValueError('Use only completed past dates (ET); no current-day fetches')
-    d = start
-    while d <= end:
-        if d.weekday() < 5:
-            yield d
-        d += timedelta(days=1)
+    for d in calendar().sessions_in_range(start,end):
+        yield d.date()
+
+
+@lru_cache(maxsize=1024)
+def close_time(day):
+    return calendar().session_close(day.isoformat()).tz_convert(ET).time()
+
+
+def expected_minutes(day):
+    close = close_time(day)
+    return (close.hour-9)*60 + close.minute-30
 
 
 def dest_path(root: Path, feed: str, kind: str, symbol: str, day: date) -> Path:
@@ -98,7 +107,7 @@ class AlpacaArchiveClient:
         if kind not in URLS or symbol not in SYMBOLS or feed not in ('sip','iex'):
             raise ValueError('Unsupported request')
         lo = datetime.combine(day, dt_time(9,30), ET).astimezone(UTC)
-        hi = datetime.combine(day, dt_time(16,1), ET).astimezone(UTC)
+        hi = datetime.combine(day, close_time(day), ET).astimezone(UTC) + timedelta(minutes=1)
         params = {'start':lo.isoformat(), 'end':hi.isoformat(),
                   'feed':feed, 'sort':'asc', 'limit':10000}
         if kind == 'bars':
@@ -151,7 +160,7 @@ def normalize(kind: str, row: dict, day: date, feed: str):
         if local.date() != day:
             return None
         if kind == 'bars':
-            if not (dt_time(9,30) <= local.time() < dt_time(16,0)):
+            if not (dt_time(9,30) <= local.time() < close_time(day)):
                 return None
             if local.second or local.microsecond:
                 raise ValueError('Non-minute-aligned Alpaca bar')
@@ -164,7 +173,7 @@ def normalize(kind: str, row: dict, day: date, feed: str):
                     'open':row['o'],'high':row['h'],'low':row['l'],
                     'close':row['c'],'volume':row['v']}
         if kind == 'trades':
-            if not (dt_time(9,30) <= local.time() <= dt_time(16,0)):
+            if not (dt_time(9,30) <= local.time() <= close_time(day)):
                 return None
             price = float(row['p']); size = float(row['s'])
             if (not math.isfinite(price) or not math.isfinite(size) or
@@ -328,17 +337,20 @@ def scan_archive(root: Path, feed: str, symbols: tuple[str,...],
                     record[kind+'_state']='PRESENT'
                     record[kind+'_rows']=num
                     if kind=='bars':
+                        expected=expected_minutes(day)
+                        record['expected_session_minutes']=expected
+                        record['missing_session_minutes']=expected-num
                         record['bar_missing_vs_390_reference']=390-num
                         record['reported_ohlcv_shares']=bar_shares
-                        record['bar_coverage_note']='390 is a FULL session reference; holiday/early close need calendar verification'
+                        record['bar_coverage_note']='Expected minutes use XNYS session close. Row counts alone do not verify timestamps.'
                         compare=daily_close.get((sym,day.isoformat()))
                         if compare is not None and compare>0 and bar_close is not None:
                             dev_pct=100*(bar_close/compare-1)
                             record['raw_intraday_vs_daily_close_pct']=round(dev_pct,6)
                             if abs(dev_pct) > 0.30:
                                 record['daily_price_basis_warning']='REVIEW: daily CSV may be adjusted or another close convention'
-                        if num != 390:
-                            record['warning']='INCOMPLETE_OR_EARLY_CLOSE_UNVERIFIED'
+                        if num != expected:
+                            record['warning']='SESSION_MINUTE_COUNT_MISMATCH'
                     else:
                         record['trade_shares_unfiltered']=shares
                         record['trade_conditions_audited']=False
@@ -439,13 +451,13 @@ def main(argv=None):
     try:
         first=date.fromisoformat(args.start);last=date.fromisoformat(args.end)
         days=list(session_days(first,last))
-        if not days:raise ValueError('No weekdays in selected range')
+        if not days:raise ValueError('No XNYS sessions in selected range')
         if args.command=='download' and (args.max_pages_per_day<1 or args.min_request_interval<0.30):
             raise ValueError('max-pages >=1 and min-request-interval >=0.30 s required')
         root=Path(args.data_dir)
         if args.command=='download':
             if args.dry_run:
-                print(f'DRY RUN: {len(days)} weekdays x {len(args.symbols)} symbol(s) x {2 if args.kind=="both" else 1} dataset(s). No API calls. Holidays require independent calendar check.')
+                print(f'DRY RUN: {len(days)} XNYS sessions x {len(args.symbols)} symbol(s) x {2 if args.kind=="both" else 1} dataset(s). No API calls.')
                 return 0
             from .credentials import get_alpaca_credentials
             key, secret = get_alpaca_credentials()

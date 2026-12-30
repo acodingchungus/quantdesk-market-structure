@@ -12,22 +12,21 @@ from pathlib import Path
 
 from .universe import CORE, CONTEXT_SYMBOLS, GROUPS, select_symbols
 from .sip_archive import (AlpacaArchiveClient, dest_path, download_day,
-                          publish_minute_view, read_meta_verified, session_days)
+                          publish_minute_view, read_meta_verified, session_days, expected_minutes)
 
 
 def coverage_snapshot(root: Path, feed: str, symbols: tuple[str, ...],
                       start: date, end: date) -> dict:
     """Inventory verified archive minute shards without loading any raw trade data.
 
-    Weekdays are NOT equivalent to exchange sessions. Do not infer holidays,
-    completeness, liquidity, current-day or research alpha from this inventory.
+    Retain legacy weekday fields for clients. Both now count XNYS sessions.
     """
     if feed not in ('sip','iex'):raise ValueError('Unsupported feed')
     days=list(session_days(start,end))
     result=[]
     for sym in symbols:
         item={'symbol':sym,'feed':feed,'weekday_candidates':len(days),
-              'verified_days':0,'verified_bars':0,'non_390_days':0,
+              'verified_days':0,'verified_bars':0,'non_390_days':0,'session_length_mismatches':0,
               'absent_weekdays':0,'corrupt_days':0,'first':None,'last':None,
               'daily_context_file':(root/'context'/f'{sym}.csv').exists() if sym not in CORE else (root/f'{sym}.csv').exists(),
               'replay_enabled':sym in CORE}
@@ -43,14 +42,15 @@ def coverage_snapshot(root: Path, feed: str, symbols: tuple[str, ...],
                     raise ValueError('Metadata key mismatch')
                 item['verified_days']+=1;item['verified_bars']+=meta['rows']
                 item['non_390_days']+=int(meta['rows']!=390)
+                item['session_length_mismatches']+=int(meta['rows']!=expected_minutes(day))
                 item['first']=item['first'] or day.isoformat()
                 item['last']=day.isoformat()
             except (OSError,ValueError,KeyError,TypeError,json.JSONDecodeError):
                 item['corrupt_days']+=1
         result.append(item)
     return {'feed':feed,'start':start.isoformat(),'end':end.isoformat(),
-            'sessions_are_weekday_candidates_only':True,
-            'notes':('Absent weekdays can be weekends-excluded holidays, market closures, missing provider data, or download gaps. '
+            'sessions_are_weekday_candidates_only':False,
+            'notes':('Weekday fields count XNYS sessions. Length mismatches account for early closes. '
                      'Non-390 days may be early closes, partial feeds, or incomplete downloads. '
                      'Checksums verify local bytes, not trade condition eligibility or completeness. '
                      'Context-only symbols are not enabled for KDE replay or v0.7 experiments.'),
@@ -119,22 +119,22 @@ def main(argv=None):
     try:
         start=date.fromisoformat(a.start);end=date.fromisoformat(a.end)
         dates=tuple(session_days(start,end))
-        if not dates:raise ValueError('Selected range has no weekdays')
+        if not dates:raise ValueError('Selected range has no XNYS sessions')
         symbols=select_symbols(a.groups if a.groups is not None else ([] if a.symbols else ['core']),a.symbols)
         root=Path(a.data_dir)
         if a.command in ('plan','coverage'):
             inv=coverage_snapshot(root,a.feed,symbols,start,end)
-            print(f'{len(dates)} weekday candidates × {len(symbols)} symbols = {len(dates)*len(symbols)} potential historical bar requests')
+            print(f'{len(dates)} XNYS sessions × {len(symbols)} symbols = {len(dates)*len(symbols)} potential historical bar requests')
             for item in inv['symbols']:
                 print(f'{item["symbol"]:6s} verified={item["verified_days"]:3d} bars={item["verified_bars"]:7d} '
-                      f'absent-weekdays={item["absent_weekdays"]:3d} corrupt={item["corrupt_days"]:2d} '
+                      f'absent-sessions={item["absent_weekdays"]:3d} corrupt={item["corrupt_days"]:2d} '
                       f'context={"yes" if item["daily_context_file"] else "no"}')
             if a.command=='coverage':
                 dest=root/'reports'/f'universe_coverage_{a.feed}_{start}_{end}.json'
                 dest.parent.mkdir(parents=True,exist_ok=True)
                 dest.write_text(json.dumps(inv,indent=2)+'\n',encoding='utf-8')
                 print(f'Local inventory: {dest}')
-            print('Weekdays are NOT verified exchange sessions; this is an archive inventory, not a complete-data certification.')
+            print('XNYS dates and checksums alone cannot establish complete coverage.')
         elif a.command in ('download-minutes','download-context'):
             if not a.execute:
                 raise ValueError('No download performed. Review plan and add --execute to authorize read-only data requests')

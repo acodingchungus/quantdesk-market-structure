@@ -111,8 +111,9 @@ def create_study(records,daily,*,initial_cash=100.0,costs=CostAssumptions(),
     source_dir=Path(__file__).parent
     source_hashes={name:sha256((source_dir/name).read_bytes()).hexdigest()
                    for name in ('core.py','cross_signals_v082.py','data_quality_v083.py',
-                                'strategy_v083.py','actions_v084.py','research_pipeline_v083.py')}
-    manifest={'schema':'quantdesk.research_run.v1','release':'0.8.4','policy':asdict(policy),
+                                'strategy_v083.py','actions_v084.py','research_pipeline_v083.py',
+                                'session_dates_v084.py','calendar_v085.py')}
+    manifest={'schema':'quantdesk.research_run.v1','release':'0.8.5','policy':asdict(policy),
               'source_code_sha256':source_hashes,
               'kde_config':asdict(Config()),'cost_assumptions':asdict(costs),
               'initial_cash':initial_cash,
@@ -151,13 +152,13 @@ def html_report(manifest:dict):
         z=rep['overall']
         rows.append(f'<tr><td>{escape(mode)}</td><td>{z["completed_trades"]}</td><td>{z["unclosed_positions"]}</td><td>{z["pending_entries"]}</td><td>{z["net_return_pct"]:+.3f}%</td><td>{z["max_drawdown_pct"]:.3f}%</td><td>{"Not available" if z["trade_return_ci95_pct"] is None else escape(str(z["trade_return_ci95_pct"]))}</td></tr>')
     n=manifest['data_audit']['shared_completed_sessions']
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>QuantDesk v0.8.4 Research</title>'
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>QuantDesk v0.8.5 Research</title>'
         '<meta name="viewport" content="width=device-width,initial-scale=1"><style>'
         'body{background:#050706;color:#e5eae6;font:15px system-ui;margin:0;padding:3vw;max-width:1100px}'
         'h1{color:#30df70}small,p{color:#a9b3ad}section{border:1px solid #3b453e;background:#111713;padding:1.4rem;margin:1rem 0;border-radius:8px}'
         'table{width:100%;border-collapse:collapse}td,th{padding:.7rem;border-bottom:1px solid #3b453e;text-align:left}th{color:#b5dbb9}'
         '.warn{border-left:4px solid #eac14b;padding:.8rem;background:#292417}code{overflow-wrap:anywhere}</style></head><body>'
-        '<h1>QuantDesk v0.8.4 - Strategy Research</h1>'
+        '<h1>QuantDesk v0.8.5 - Strategy Research</h1>'
         '<p class="warn">RETROSPECTIVE, previously examined history. Hypothetical daily bars and estimated costs. NOT validated alpha; no orders.</p>'
         f'<section><h2>Run ID</h2><code>{escape(manifest["run_id"])}</code><p>Common verified sessions: {n} · No live data used</p></section>'
         '<section><h2>Cash-backed strategy comparison</h2><table><thead><tr><th>Strategy</th><th>Closed</th><th>Open</th><th>Pending</th><th>Marked return</th><th>Max drawdown</th><th>Closed trade CI (95%)</th></tr></thead><tbody>'+
