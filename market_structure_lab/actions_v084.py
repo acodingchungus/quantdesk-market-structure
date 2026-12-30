@@ -8,6 +8,7 @@ import pandas as pd
 
 @dataclass(frozen=True)
 class Action:
+    allowed_symbols = ("SPY", "QQQ")
     action_id: str
     symbol: str
     ex_date: str
@@ -18,7 +19,7 @@ class Action:
     pay_date: str | None = None
 
     def __post_init__(self):
-        if not self.action_id or self.symbol not in ("SPY", "QQQ"):
+        if not self.action_id or self.symbol not in self.allowed_symbols:
             raise ValueError("Invalid action identity")
         if not math.isfinite(self.value) or self.value <= 0 or isinstance(self.value, bool):
             raise ValueError("Invalid amount per share or split ratio")
