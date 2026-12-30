@@ -24,7 +24,15 @@ BASE = 'https://data.alpaca.markets/v2/stocks/{symbol}/bars'
 
 
 def fetch(symbol, start, end, feed, key, secret, opener=urlopen):
-    if symbol not in CONTEXT_SYMBOLS or feed not in {'iex','sip'}:
+    if symbol not in CONTEXT_SYMBOLS:
+        raise ValueError('Invalid context symbol')
+    return fetch_daily(symbol, start, end, feed, key, secret, opener)
+
+
+def fetch_daily(symbol, start, end, feed, key, secret, opener=urlopen):
+    """Read raw daily bars for a separate research snapshot or context import."""
+    from .universe import ALL_SYMBOLS
+    if symbol not in ALL_SYMBOLS or feed not in {'iex','sip'}:
         raise ValueError('Invalid context symbol or feed')
     a,b = date.fromisoformat(start),date.fromisoformat(end)
     if a > b or b >= datetime.now(ET).date() or (b-a).days > 900:
@@ -44,10 +52,14 @@ def fetch(symbol, start, end, feed, key, secret, opener=urlopen):
             with opener(req,timeout=30) as response:payload=json.load(response)
         except (HTTPError,URLError) as e:
             raise RuntimeError(f'Historical context-data download failed ({getattr(e,"code","network")}). Check feed entitlement.') from None
-        if not isinstance(payload,dict) or not isinstance(payload.get('bars'),list):
+        if (not isinstance(payload,dict) or not isinstance(payload.get('bars'),list)
+                or payload.get('symbol', symbol) != symbol):
             raise ValueError('Unexpected Alpaca response')
         for b0 in payload['bars']:
-            dt=datetime.fromisoformat(str(b0['t']).replace('Z','+00:00')).astimezone(ET).date()
+            stamp=datetime.fromisoformat(str(b0['t']).replace('Z','+00:00'))
+            if stamp.tzinfo is None:
+                raise ValueError("Missing timestamp timezone")
+            dt=stamp.astimezone(ET).date()
             if dt < a or dt > b:continue
             result.append({'date':dt.isoformat(),'open':b0['o'],'high':b0['h'],
                            'low':b0['l'],'close':b0['c'],'volume':b0['v']})

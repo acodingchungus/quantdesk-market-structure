@@ -1,6 +1,7 @@
 """Offline contract tests for SIP archival ingestion, integrity and activation."""
 import csv
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 import io
 import json
 from pathlib import Path
@@ -141,7 +142,10 @@ class SipArchiveTests(unittest.TestCase):
 
     def test_bounds_and_future_rejected(self):
         with self.assertRaises(ValueError):list(session_days(date(2026,1,1),date(2026,6,1)))
-        with self.assertRaises(ValueError):list(session_days(date(2026,11,22),date(2026,11,22)))
+        today = datetime.now(ZoneInfo("America/New_York")).date()
+        for day in (today, today + timedelta(days=1)):
+            with self.subTest(day=day), self.assertRaises(ValueError):
+                list(session_days(day, day))
 
 if __name__=='__main__':unittest.main()
 
